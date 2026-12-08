@@ -15,7 +15,8 @@ section by section, and sorts every difference into one of three kinds:
   the capture hash, the session fingerprint, a replay's startup timings. Reported apart, not
   counted.
 
-A run with several snapshots is compared at its LAST `up`. What a run recorded while it ran
+A run with several config snapshots is compared at its LAST `up`. Field image identities
+are compared per instance and component, including mid-run changes. What a run recorded while it ran
 (bags, recordings, graph, container logs, simulation probes) is data, not configuration, and
 is not compared. Exit status follows diff: 0 no difference of substance, 1 a difference,
 2 trouble.
@@ -121,6 +122,7 @@ def _read_run(run_dir: Path) -> dict:
     if snap is not None and not snap.is_dir():
         snap = None
     images = _load(run_dir / ".rig" / "images.yaml") or {}
+    from .field_evidence import FILE
     return {
         "dir": run_dir, "manifest": manifest, "snap": snap, "digest": digest,
         "snapshots": len({str(u.get("config")) for u in ups if u.get("config")}),
@@ -128,7 +130,46 @@ def _read_run(run_dir: Path) -> dict:
         "lock": (_load(snap / "rig.lock") if snap else None) or {},
         "images": images.get("images") or {},
         "held": images.get("held") if isinstance(images.get("held"), dict) else {},
+        "field_images": _load(run_dir / ".rig" / FILE),
     }
+
+
+def _field_history(doc):
+    """Exclude timestamps, container IDs and repeated samples of the same image selection."""
+    history = {}
+    if doc is None:
+        return history
+    if doc.get("schema") != 1 or not isinstance(doc.get("events"), list):
+        raise RigError("run diff: unrecognized .rig/field-images.yaml format")
+    for event in doc["events"]:
+        if not isinstance(event, dict) or not isinstance(event.get("instances"), dict) or not isinstance(
+                event.get("action"), str):
+            raise RigError("run diff: invalid event in .rig/field-images.yaml")
+        for instance, components in event["instances"].items():
+            if not isinstance(instance, str) or not isinstance(components, dict):
+                raise RigError("run diff: invalid instance in .rig/field-images.yaml")
+            for component, row in components.items():
+                if (not isinstance(component, str) or not isinstance(row, dict) or
+                        not isinstance(row.get("observed"), list) or
+                        any(not isinstance(c, dict) or not isinstance(c.get("image_id"), str)
+                            for c in row["observed"])):
+                    raise RigError(f"run diff: invalid field image evidence for {instance}/{component}")
+                # A normal open or start is a sample. A deliberate operator action is evidence
+                # even when an apply followed by a restore ends at the original image.
+                action = event["action"]
+                sample = {k: row[k] for k in ("requested_ref", "image_id", "effective_id")
+                          if k in row}
+                if action not in ("start", "run-open", "observation"):
+                    sample["action"] = action
+                if row.get("observation_error"):
+                    sample["observation"] = "unknown"
+                else:
+                    sample["observed_ids"] = sorted({c["image_id"] for c in row["observed"]})
+                key = f"{instance}/{component}"
+                entries = history.setdefault(key, [])
+                if not entries or sample != entries[-1]:
+                    entries.append(sample)
+    return history
 
 
 def _packages(lock: dict) -> dict[str, tuple[str, dict]]:
@@ -380,6 +421,12 @@ def compare(run_a: Path, run_b: Path) -> dict:
             report.compare(f"rendered {stem}", _load(ra[stem]), _load(rb[stem]))
         _compare_lock(report, a, b)
     _compare_images(report, a, b)
+    if a["field_images"] is not None or b["field_images"] is not None:
+        if a["field_images"] is None or b["field_images"] is None:
+            missing = "A" if a["field_images"] is None else "B"
+            report.notes.append(f"{missing} has no per-component field image record")
+        report.compare("field image history", _field_history(a["field_images"]),
+                       _field_history(b["field_images"]))
 
     def ident(run: dict) -> dict:
         m = run["manifest"]

@@ -357,7 +357,7 @@ def _msgs_provenance_issues(descriptors: dict[str, Descriptor], svc_refs: dict[s
 
 
 def _collect_refs(manifest: Manifest, descriptors: dict[str, Descriptor], env: dict[str, str],
-                  names: list[str]) -> tuple[dict[str, list[str]], dict[str, list[str]], list[str]]:
+                  names: list[str], *, root=None) -> tuple[dict[str, list[str]], dict[str, list[str]], list[str]]:
     """Render each enabled stack's compose; return (image ref -> stack names,
     service -> its image refs, per-stack failures). The service map keys the provenance check —
     a `msgs.source` pin is audited against the declaring SERVICE's own images."""
@@ -379,6 +379,14 @@ def _collect_refs(manifest: Manifest, descriptors: dict[str, Descriptor], env: d
             failures.append(f"{sensor.name}: launcher `config` produced no compose "
                             f"({(proc.stderr or '').strip()[:120] or f'exit {proc.returncode}'})")
             continue
+        if root and (root / "var/image-overrides/state.json").is_file():
+            from .field_runtime import base_model
+            from .field_images import effective_rows
+            _, compose = base_model(root, manifest, descriptors, sensor)
+            for key, row in effective_rows(root, manifest, sensor.name, compose).items():
+                eprint(f"field image {sensor.name}/{key}: {row['requested_ref']} "
+                       f"(effective {row['effective_id']}, baked {row['baseline_ref']})")
+                compose["services"][key]["image"] = row["effective_alias"]
         for ref in _service_images(compose).values():
             stacks = refs.setdefault(ref, [])
             if sensor.name not in stacks:
@@ -390,11 +398,11 @@ def _collect_refs(manifest: Manifest, descriptors: dict[str, Descriptor], env: d
 
 
 def audit(manifest: Manifest, descriptors: dict[str, Descriptor], env: dict[str, str], *,
-          names: list[str] | None = None) -> int:
+          names: list[str] | None = None, root=None) -> int:
     if shutil.which("docker") is None:
         eprint("rig image audit: docker not found on PATH — audit inspects images with `docker run`")
         return 1
-    refs, svc_refs, failures = _collect_refs(manifest, descriptors, env, names or [])
+    refs, svc_refs, failures = _collect_refs(manifest, descriptors, env, names or [], **({"root": root} if root else {}))
     if not refs and not failures:
         eprint("rig image audit: no enabled stack resolves any image — nothing to audit")
         return 0

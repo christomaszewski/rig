@@ -794,6 +794,7 @@ list manually selects targets, and a call script replaces recorded requests.
 | change                  | loop                                                              |
 |-------------------------|-------------------------------------------------------------------|
 | sensor config only      | edit → `rig bake --tag v2` → scp/extract → `./run.sh up`          |
+| on-vehicle image edit  | `./rig image swap INSTANCE TAG [--component KEY]` stages a local image. Add `--apply` for a targeted restart. [Field workflow](field-image-swaps-plan.md#operator-workflow) |
 | service code/images     | `rig build` → `rig bake --tag v2` → ship → `./run.sh up`          |
 | field tweak on-vehicle  | edit the extracted tree's config → `./rig up` (re-renders live)   |
 | save a field state      | on the vehicle: `./rig bake --tag day3-final [--bundle-images]` — re-bakes the extracted tree (local edits included) and stamps its parent artifact (lineage) |

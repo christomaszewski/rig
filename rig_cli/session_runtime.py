@@ -28,9 +28,17 @@ DOCKER_ENV = ("DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "DOCKER_CERT_PAT
 def session_lock(root):
     """Serialize deployment run/pointer transitions even for disjoint selections."""
     import fcntl
-    path = Path(root) / "var/sessions/.lock"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a+") as handle:
+    # Baked shell entry points must serialize even a first field swap on a
+    # previously read-only extraction. Its stable feature stamp is also the
+    # lock inode; LOCK_EX only needs a readable descriptor on Linux/macOS.
+    path = Path(root) / "runtime-features.yaml"
+    if path.is_file():
+        handle = path.open("rb")
+    else:
+        path = Path(root) / "var/sessions/.lock"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = path.open("a+")
+    with handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:

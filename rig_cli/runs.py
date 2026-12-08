@@ -641,6 +641,9 @@ def _open_run(manifest: Manifest, root: Path, data: Path, label: str | None,
         doc["replay"] = replay
     if simulation:
         doc["simulation"] = simulation
+    if replay is None and simulation is None:
+        from .field_evidence import record_open
+        record_open(root, manifest, run_dir)
     if manifest.run_capture:  # every run dir carries the tree that ran (rig-reconstruct plan) —
         try:                  # fail-soft: capture must NEVER block a field session
             from . import bake as bake_mod

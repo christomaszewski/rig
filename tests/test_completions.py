@@ -82,10 +82,10 @@ def test_global_flags():
 # --- noun groups ------------------------------------------------------------
 
 def test_group_menus():
-    assert _c("image", "") == ["adopt", "audit", "build", "pull"]
+    assert _c("image", "") == ["adopt", "apply", "audit", "build", "pull", "restore", "show", "swap"]
     assert _c("run", "") == ["archive", "diff", "end", "export", "import", "list", "new", "replay",
                              "retrofit", "rm", "tag", "untag"]
-    assert _c("artifact", "") == ["bake", "list", "prune", "rm", "show", "unbake"]
+    assert _c("artifact", "") == ["bake", "list", "prune", "rm", "show", "unbake", "upgrade-runtime"]
     assert _c("service", "") == ["certify", "rigify", "vendor"]
 
 

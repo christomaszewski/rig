@@ -1,9 +1,13 @@
 # rig — project state & handoff (resume here)
 
-Released checkpoint **v0.2.89 — topic exclusions during bag export**, prepared
-**2026-11-20**. Use the
+Released checkpoint **v0.2.90 — onboard service image swaps**, prepared
+**2026-12-08**. Use the
 [documentation index](README.md) to choose an operator workflow. The dated entries below are
 historical observations, not the current host state.
+
+- **v0.2.90** lets an operator swap a local image for one component of a baked service
+  instance. Run records include the field tag and the image ID observed on that component.
+  [Release notes](releases/v0.2.90.md)
 
 - **v0.2.89** adds exact topic exclusions before bag decoding, sensor timestamp checks and
   deduplication. The original bags remain unchanged. The selected exclusions identify the

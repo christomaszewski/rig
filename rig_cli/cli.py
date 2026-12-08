@@ -147,20 +147,36 @@ def cmd_up(args, manifest, catalog, descriptors) -> int:
     if not pairs:
         eprint("rig: no enabled stacks to bring up")
         return 0
-    if not args.dry_run and manifest.data_dir:  # runs: --run names/rotates; bare up only ENSURES
+    from . import field_runtime
+    field_plan = field_runtime.prepare(artifact_root, manifest, descriptors, pairs, env,
+                                       dry_run=args.dry_run)
+    def open_run():
+        if args.dry_run or not manifest.data_dir:
+            return
         if args.run:
             runs_mod.up_run(manifest, args.rig_root, args.run, force=args.force, run_uuid=run_uuid)
         else:
             runs_mod.ensure(manifest, args.rig_root, run_uuid=run_uuid)
         # every up logs the effective config against the run (dedup'd; fail-soft — never blocks up)
         runs_mod.snapshot(manifest, args.rig_root, stacks=[s.name for s, _ in pairs])
+
     eprint(f"rig up: {manifest.vehicle} — {stack_summary([p[0] for p in pairs])}")
+    if field_plan is not None:
+        return field_runtime.start(artifact_root, manifest, descriptors, pairs, env, field_plan,
+                                   dry_run=args.dry_run, open_run=open_run)
+    open_run()
     from dataclasses import replace
-    bundled = (run_bundle(artifact_root, replace(manifest, sensors=[replace(s, enabled=True) for s, _ in pairs]),
-                          descriptors, env, dry_run=args.dry_run) if artifact_root else None)
-    if bundled is not None:
-        return bundled
-    return _summarize(dispatch.run_lifecycle(pairs, env, "up", dry_run=args.dry_run))
+    try:
+        bundled = (run_bundle(artifact_root, replace(manifest, sensors=[replace(s, enabled=True) for s, _ in pairs]),
+                              descriptors, env, dry_run=args.dry_run) if artifact_root else None)
+        if bundled is not None:
+            return bundled
+        return _summarize(dispatch.run_lifecycle(pairs, env, "up", dry_run=args.dry_run))
+    finally:
+        # A named start of an unmodified sibling still belongs to the current field run.
+        if not args.dry_run and field_runtime.has_state(artifact_root):
+            from . import field_evidence
+            field_evidence.record_start(artifact_root, manifest, [s.name for s, _ in pairs])
 
 
 def cmd_down(args, manifest, catalog, descriptors) -> int:
@@ -208,6 +224,11 @@ def cmd_down(args, manifest, catalog, descriptors) -> int:
 def cmd_config(args, manifest, catalog, descriptors) -> int:
     env = dispatch.fleet_env(manifest, descriptors)
     pairs = _pairs(manifest, descriptors, args.names)
+    from . import field_runtime
+    root = getattr(args, "rig_root", None)
+    if not args.dry_run and field_runtime.has_state(root):
+        field_runtime.print_config(root, manifest, descriptors, pairs)
+        return 0
     return _summarize(dispatch.run_verb(pairs, env, "config", dry_run=args.dry_run))
 
 
@@ -256,6 +277,8 @@ def cmd_pull(args, manifest, catalog, descriptors) -> int:
     if not pairs:
         eprint("rig: no enabled stacks to pull for")
         return 0
+    from . import field_runtime
+    field_runtime.verify(getattr(args, "rig_root", None), manifest, descriptors, pairs)
     eprint(f"rig pull: {manifest.vehicle} — {stack_summary([p[0] for p in pairs])}")
     return _summarize(dispatch.run_verb(pairs, env, "pull", dry_run=args.dry_run))
 
@@ -280,12 +303,20 @@ def cmd_status(args, manifest, catalog, descriptors) -> int:
     pairs = _pairs(manifest, descriptors, args.names)
     rows = status_mod.gather(pairs, env)
     run_line, open_run, registry_error = runs_mod.status_info(manifest, getattr(args, "rig_root", None))
+    from .field_evidence import status_rows
+    field_rows = status_rows(getattr(args, "rig_root", None), manifest, [sensor.name for sensor, _ in pairs])
     if getattr(args, "format", "table") == "json":  # the machine contract fleet tooling parses
-        print(status_mod.as_json(manifest, rows, run_line, open_run=open_run, run_registry_error=registry_error))
+        print(status_mod.as_json(manifest, rows, run_line, open_run=open_run, run_registry_error=registry_error,
+                                 field_images=field_rows))
     else:
         if run_line is not None:
             print(run_line)
         print(status_mod.render(rows, verbose=args.verbose))  # stdout: the report
+        for instance, components in field_rows.items():
+            for component, row in components.items():
+                observed = ", ".join(c["image_id"] for c in row["observed"]) or "none"
+                print(f"field image {instance}/{component}: {row.get('effective_ref')} "
+                      f"({row.get('phase')}); observed {observed}")
     return _status_exit(rows)
 
 
@@ -459,7 +490,7 @@ def cmd_doctor(args, manifest, catalog, descriptors) -> int:
 def cmd_image_audit(args, manifest, catalog, descriptors) -> int:
     from . import audit as audit_mod
     env = dispatch.fleet_env(manifest, descriptors)
-    return audit_mod.audit(manifest, descriptors, env, names=args.names)
+    return audit_mod.audit(manifest, descriptors, env, names=args.names, root=getattr(args, "rig_root", None))
 
 
 def cmd_cleanup(args, manifest, catalog, descriptors) -> int:
@@ -744,6 +775,9 @@ def cmd_src(args, root: Path) -> int:
 
 
 def cmd_bake(args, root: Path) -> int:
+    if (root / "var/image-overrides/state.json").is_file():
+        eprint("rig bake: local field image selections apply only to this extraction. "
+               "The new artifact uses its declared release images.")
     if args.replay_player and not args.include_replay:
         raise RigError("bake --replay-player requires --include-replay")
     tag = args.tag
@@ -854,8 +888,11 @@ _GROUP_VERBS: dict[str, dict[str, str]] = {
     "catalog": {"search": "catalog-search", "list": "catalog-search", "add": "catalog-add",
                 "remove": "catalog-remove", "rm": "catalog-remove", "roots": "catalog-roots"},
     "artifact": {"bake": "bake", "unbake": "unbake", "list": "artifact-list",
-                 "show": "artifact-show", "rm": "artifact-rm", "prune": "artifact-prune"},
-    "image": {"build": "build", "pull": "pull", "audit": "image-audit", "adopt": "image-adopt"},
+                 "show": "artifact-show", "rm": "artifact-rm", "prune": "artifact-prune",
+                 "upgrade-runtime": "artifact-upgrade-runtime"},
+    "image": {"build": "build", "pull": "pull", "audit": "image-audit", "adopt": "image-adopt",
+              "show": "image-show", "swap": "image-swap", "apply": "image-apply",
+              "restore": "image-restore"},
     "service": {"rigify": "rigify", "vendor": "vendor", "certify": "certify"},
 }
 # Not-yet-implemented grouped verbs get a pointed error instead of an "unknown sensor" mystery.
@@ -929,8 +966,8 @@ def build_parser() -> argparse.ArgumentParser:
                "  rig setup    first-run host setup; --shell wires PATH and completion\n"
                "  rig completion bash|zsh (print TAB-completion script)\n"
                "  rig service  rigify | vendor | certify\n"
-               "  rig artifact bake | unbake | list | show | rm | prune\n"
-               "  rig image    build | pull | audit\n"
+               "  rig artifact bake | unbake | list | show | rm | prune | upgrade-runtime\n"
+               "  rig image    build | pull | audit | adopt | show | swap | apply | restore\n"
                "  rig fleet    list | status | sync | up | down    (GCS-side fan-out; fleet.yaml)\n"
                "  (`ls` aliases `list` under every noun above)\n\n"
                "replay and portable builds:\n"
@@ -1331,6 +1368,30 @@ def build_parser() -> argparse.ArgumentParser:
 
     add("image-audit", "inspect every image the deployment runs for ROS distro/rmw/package-version "
                        "consistency (canonical: image audit; run after build/pull)")
+
+    for verb, description in (
+        ("show", "show baked, selected and observed images for a deployment instance"),
+        ("swap", "stage a local image for one component of an instance"),
+        ("apply", "activate the staged image on a running component"),
+        ("restore", "return a component to its verified baked image"),
+    ):
+        field = sub.add_parser(f"image-{verb}", help=description)
+        if verb == "show":
+            field.add_argument("instance", nargs="?", help="deployment row name (defaults to all)")
+            field.add_argument("--format", choices=("table", "json", "id"), default="table")
+        else:
+            field.add_argument("instance", help="deployment row name")
+            field.add_argument("--dry-run", action="store_true", help="inspect without changing state")
+        field.add_argument("--component", help="Compose service key within the instance")
+        if verb == "swap":
+            field.add_argument("image", help="vehicle-local image tag, digest reference or full ID")
+        if verb in ("swap", "restore"):
+            field.add_argument("--apply", action="store_true",
+                               help="also recreate the selected component if it is running")
+    upgrade = sub.add_parser("artifact-upgrade-runtime",
+                             help="install field image support into a sibling v0.2.89 extraction")
+    upgrade.add_argument("old_root", type=Path, help="extracted v0.2.89 deployment")
+    upgrade.add_argument("--into", type=Path, required=True, help="new sibling directory")
 
     adp = sub.add_parser("image-adopt", help="record an image rig did not build in rig.lock's build "
                                              "catalog, marked adopted (canonical: image adopt)")
@@ -1914,6 +1975,9 @@ def main(argv=None) -> int:
         if not hasattr(args, attr):
             setattr(args, attr, default)
     try:
+        if args.cmd == "artifact-upgrade-runtime":
+            from .artifact_upgrade import upgrade_runtime
+            return upgrade_runtime(args.old_root, args.into)
         if args.cmd == "init":  # creates a NEW deployment; doesn't read an existing one
             return cmd_init(args)
         if args.cmd == "rigify":  # operates on a service repo — needs no deployment at all
@@ -2060,6 +2124,25 @@ def main(argv=None) -> int:
             return overlay_mod.list_bindings(root, args.instance)
         if args.cmd == "build":
             return cmd_build(args, root)
+        if args.cmd in ("image-show", "image-swap", "image-apply", "image-restore"):
+            from contextlib import nullcontext
+            from .field_images import command
+            from .session_runtime import active_session, session_lock
+            if not (root / "metadata.yaml").is_file():
+                raise RigError("field images require an extracted baked deployment")
+            from .common import load_yaml
+            if load_yaml(root / "metadata.yaml").get("kind"):
+                raise RigError("field images require a deployment artifact; this is a run capture")
+            stamp = root / "runtime-features.yaml"
+            if args.cmd != "image-show" and (not stamp.is_file() or load_yaml(stamp).get("field_images") != 1):
+                raise RigError("this artifact's startup scripts do not support field images; "
+                               "use rig artifact upgrade-runtime OLD_ROOT --into NEW_ROOT")
+            mutate = args.cmd != "image-show" and not args.dry_run
+            with session_lock(root) if mutate else nullcontext():
+                if args.cmd != "image-show" and active_session(root):
+                    raise RigError("a replay or simulation session owns this deployment; end it first")
+                manifest, _, descriptors = _load(root, render=False)
+                return command(args, root, manifest, descriptors)
         if args.cmd == "image-adopt":
             return cmd_image_adopt(args, root)
         if args.cmd == "src":
@@ -2068,6 +2151,10 @@ def main(argv=None) -> int:
             return cmd_bake(args, root)
         if args.cmd == "certify":  # may run repo-standalone (--repo/--diff) — routes its own manifest load
             return cmd_certify(args, root)
+        if args.cmd in ("replay", "replay-check", "replay-prepare", "sim-check", "sim-up"):
+            if (root / "var/image-overrides/state.json").is_file():
+                eprint("rig: this deployment has field image selections. Replay and simulation use "
+                       "their own image plans. Use rig image show to inspect ordinary deployment images.")
         if args.cmd in ("replay", "replay-check", "replay-prepare"):
             if args.cmd == "replay" and not args.dry_run:
                 from .session_runtime import active_session

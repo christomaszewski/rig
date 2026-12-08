@@ -32,6 +32,8 @@ identify copies of the same ROS publication.
 Rig **v0.2.89** adds `replay.export.bags.exclude` to version-2 recipes, removing selected
 topics while building a bag proxy, before sensor timestamp checks. It requires the
 rig-infra **v1.22.0** bag-player launcher. Re-bake to update both bundled components.
+Rig **v0.2.90** adds per-instance field image swaps and records the selected tag and observed
+image ID in runs. The runtime upgrade command supports original v0.2.89 extractions.
 Use the Rig executable shipped with your deployment; updating another installation does not
 upgrade a baked artifact. Simulator attachment, Isaac's and an external simulator's, remains
 explicitly **experimental**.
@@ -43,6 +45,7 @@ explicitly **experimental**.
 | Make existing software a Rig-compliant service | [Rigification guide](RIGIFICATION.md) |
 | Prepare Docker, identity, devices and networking | [Host setup](HOST_SETUP.md) |
 | Author/build/bake a deployment | [Cheat sheet](CHEATSHEET.md) |
+| Swap an image on one vehicle instance | [Field image swaps](field-image-swaps-plan.md#operator-workflow) |
 | Follow the worked Orin deployment | [Runbook](RUNBOOK.md) |
 | Build portable images and reconstruct across hosts | [Builds and replay](BUILD_AND_REPLAY.md) |
 | Build some services, or build without the network | [Builds and replay](BUILD_AND_REPLAY.md#building-some-services-and-building-offline), [offline builds plan](offline-builds-plan.md) |
@@ -87,6 +90,7 @@ totals should not be read as current operator requirements:
 - [v0.2.87 release notes](releases/v0.2.87.md) (review fixes: confined inputs, `unknown` status, checked config files, atomic state writes)
 - [v0.2.88 release notes](releases/v0.2.88.md) (shared run UUIDs and observer configuration)
 - [v0.2.89 release notes](releases/v0.2.89.md) (topic exclusions during bag export)
+- [v0.2.90 release notes](releases/v0.2.90.md) (onboard service image swaps)
 - [Coordinated replay readiness, 2026-10-27](releases/coordinated-replay-readiness-2026-10-27.md)
 
 The release readiness report establishes replay evidence on its stated machines/versions.

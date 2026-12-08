@@ -358,7 +358,7 @@ def _write_bundle_guard(staging: Path, bundle: dict) -> None:
         lines = ["#!/usr/bin/env sh", "set -e", 'cd "$(dirname "$0")"',
                  *_target_guard(bundle.get("target")),
                  *_load_guard(bundle["image_ids"], accepted_ids=bundle.get("accepted_ids"), force=force)]
-        script.write_text("\n".join(lines) + "\n")
+        script.write_text("\n".join([lines[0], *_field_shell_hook(filename[:-3]), *lines[1:]]) + "\n")
         script.chmod(0o755)
 
 
@@ -385,7 +385,8 @@ def _manifest_echo_lines(ctx: dict, indent: str = "  ") -> list[str]:
     if ctx.get("vehicle_id") is not None:
         lines.append(f'{indent}echo {shlex.quote("vehicle_id: " + str(ctx["vehicle_id"]))}')
     lines.append(f'{indent}echo {shlex.quote("artifact: " + str(ctx["tag"]))}')
-    lines.append(f'{indent}echo {shlex.quote("rig_version: " + __version__)}')
+    version = ctx.get("rig_version", __version__)
+    lines.append(f'{indent}echo {shlex.quote("rig_version: " + version)}')
     lines.append(f'{indent}echo "started: $(date -u +%Y-%m-%dT%H:%M:%S+00:00)"')
     return lines
 
@@ -428,6 +429,47 @@ def _run_ensure_guard(ctx: dict) -> list[str]:
         '  fi',
         'fi',
     ]
+
+
+def _field_shell_hook(verb: str) -> list[str]:
+    """Frozen scripts and the bundled CLI share a deployment lock, including first activation."""
+    if verb in ("runs", "ensure-images"):
+        return []
+    check = 'test -f "$_rig_root/var/image-overrides/state.json"'
+    lines = ['_rig_root=$(CDPATH= cd -- "$(dirname "$0")" && pwd -P) || exit 1']
+    if verb == "up":
+        lines += ['if [ -e "$_rig_root/var/image-overrides/state.json" ] &&',
+                  '   [ ! -f "$_rig_root/runtime-features.yaml" ]; then',
+                  '  echo "Field image state found but the baked runtime feature stamp is missing" >&2; exit 1',
+                  'fi']
+    lines.append('if [ -f "$_rig_root/runtime-features.yaml" ]; then')
+    if verb != "status":
+        # flock(1) on Linux; macOS has the identical lock via Python's standard library.
+        # The shell owns the open file description, so the lock spans the actual Docker work.
+        lines += ['  if command -v flock >/dev/null || command -v python3 >/dev/null; then',
+                  '    exec 9<"$_rig_root/runtime-features.yaml"',
+                  '    if command -v flock >/dev/null; then flock -n 9; else',
+                  """      python3 -S -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)'""",
+                  '    fi || { echo "Another deployment transition is in progress" >&2; exit 1; }',
+                  '  fi']
+    if verb in ("up", "new-run", "end-run", "status", "pull"):
+        if verb == "status":
+            check += ' && [ "${1:-}" != --fleet-run-identity ]'
+        lines += [f'  if {check}; then',
+                  """    command -v python3 >/dev/null && python3 -c 'import yaml' >/dev/null 2>&1 || {""",
+                  '      echo "Field image selections require Python 3 and PyYAML" >&2; exit 1; }',
+                  '    cd "$_rig_root" || exit 1']
+        if verb in ("new-run", "end-run"):
+            # The normal CLI takes this same lock after parsing and rechecks session ownership.
+            lines += ['    exec 9>&-', f'    exec python3 ./rig {verb} "$@"']
+        elif verb == "status":
+            lines.append('    exec python3 ./rig status "$@"')
+        elif verb == "pull":
+            lines.append('    python3 -m rig_cli.field_runtime verify || exit 1')
+        else:
+            lines.append('    exec python3 -m rig_cli.field_runtime up "$@"')
+        lines.append('  fi')
+    return lines + ['fi']
 
 
 def _write_run_scripts(staging: Path, ctx: dict) -> None:
@@ -491,7 +533,7 @@ def _write_run_scripts(staging: Path, ctx: dict) -> None:
                'done']
     for fname, lines in (("new-run.sh", new_run), ("end-run.sh", end_run), ("runs.sh", runs_sh)):
         path = staging / fname
-        path.write_text("\n".join(lines) + "\n")
+        path.write_text("\n".join([lines[0], *_field_shell_hook(fname[:-3]), *lines[1:]]) + "\n")
         path.chmod(0o755)
 
 
@@ -721,7 +763,7 @@ def _write_scripts(staging: Path, entries: list[dict], *, bundle_ids: dict[str, 
                                     *_load_guard(bundle_ids, accepted_ids=bundle_accepted_ids, force=True)]))
     for fname, lines in scripts:
         path = staging / fname
-        path.write_text("\n".join(lines) + "\n")
+        path.write_text("\n".join([lines[0], *_field_shell_hook(fname[:-3]), *lines[1:]]) + "\n")
         path.chmod(0o755)
 
 
@@ -871,6 +913,7 @@ def _stage_rig(staging: Path) -> None:
     package_dir = Path(__file__).resolve().parent  # == the rig_cli package, any install layout
     shutil.copytree(package_dir, staging / "rig_cli",
                     ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    (staging / "runtime-features.yaml").write_text("field_images: 1\n")
     (staging / "rig").write_text(_RIG_SHIM)
     (staging / "rig").chmod(0o755)
 

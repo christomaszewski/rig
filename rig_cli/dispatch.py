@@ -282,7 +282,7 @@ def run_verb(
 
 
 def run_lifecycle(pairs: list[tuple[Sensor, Descriptor]], env: dict[str, str], verb: str, *,
-                  dry_run: bool = False) -> list[Outcome]:
+                  dry_run: bool = False, commands=None, stop_on_failure=False) -> list[Outcome]:
     """Run equal-(tier, order) groups together, awaiting each entire group.
 
     Ordinary deployment up/down use this scheduler with pairs in launch/reverse
@@ -301,14 +301,24 @@ def run_lifecycle(pairs: list[tuple[Sensor, Descriptor]], env: dict[str, str], v
         if len(group) > 1:
             eprint(f"rig {verb}: concurrent {tier} order {order}: "
                    + ", ".join(s.name for s, _ in group))
-        if dry_run:
+        if dry_run and commands:
+            for sensor, desc in group:
+                cmd = commands[sensor.name][0] if sensor.name in commands else launcher_cmd(sensor, desc, verb)
+                eprint(f"  {sensor.name}: {shlex.join(cmd)}")
+                outcomes.append(Outcome(sensor, 0))
+        elif dry_run:
             outcomes.extend(run_verb(group, env, verb, dry_run=True))
+        elif commands:
+            outcomes.extend(_run_group(group, env, verb, commands=commands))
         else:
             outcomes.extend(_run_group(group, env, verb))
+        if stop_on_failure and any(outcome.returncode for outcome in outcomes[-len(group):]):
+            break
     return outcomes
 
 
-def _run_group(pairs: list[tuple[Sensor, Descriptor]], env: dict[str, str], verb: str) -> list[Outcome]:
+def _run_group(pairs: list[tuple[Sensor, Descriptor]], env: dict[str, str], verb: str, *,
+               commands=None) -> list[Outcome]:
     """Own launcher processes in the main thread; multiplex their labeled output.
 
     Signals request cancellation rather than raising inside Popen: every created
@@ -320,8 +330,12 @@ def _run_group(pairs: list[tuple[Sensor, Descriptor]], env: dict[str, str], verb
     import signal
     import time
 
-    commands = [(sensor, desc, launcher_cmd(sensor, desc, verb), instance_env(env, sensor, desc))
-                for sensor, desc in pairs]
+    overrides = commands or {}
+    commands = []
+    for sensor, desc in pairs:
+        cmd, child_env = overrides.get(sensor.name) or (
+            launcher_cmd(sensor, desc, verb), instance_env(env, sensor, desc))
+        commands.append((sensor, desc, cmd, child_env))
     children = []
     cancelled = None
 

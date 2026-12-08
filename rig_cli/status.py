@@ -144,13 +144,14 @@ def gather(pairs: list[tuple[Sensor, Descriptor]], env: dict[str, str]) -> list[
 
 
 def as_json(manifest, rows: list[Row], run_line: str | None, *, open_run: dict | None = None,
-            run_registry_error: str | None = None) -> str:
+            run_registry_error: str | None = None, field_images: dict | None = None) -> str:
     """The MACHINE-READABLE status (one stable object) — `rig status --format json`. The remote
     half of `rig fleet status`: fleet tooling parses THIS, never the human table (the same
     contract discipline the run manifests follow)."""
     return json.dumps({
         "vehicle": manifest.vehicle,
         "vehicle_id": manifest.vehicle_id,
+        **({"field_images": field_images} if field_images else {}),
         "run": run_line,
         "run_registry": bool(manifest.data_dir),
         "open_run": open_run,

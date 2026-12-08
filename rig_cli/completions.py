@@ -688,6 +688,7 @@ _INSTANCE_VERBS = ("up", "down", "standby", "activate", "config", "config-render
 
 _POSITIONAL_SOURCES: dict = {
     **{((verb,), "names"): _instances for verb in _INSTANCE_VERBS},
+    **{((f"image-{verb}",), "instance"): _instances for verb in ("show", "swap", "apply", "restore")},
     (("add",), "service"): _add_specs,
     (("vendor",), "service"): _services,
     (("build",), "services"): _services,

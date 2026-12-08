@@ -270,6 +270,14 @@ the run; `bags/` holds telemetry; `recordings/<instance>/` holds camera video an
 `.rig/images.yaml` carry the deployment, config states and best-effort image identities.
 Copying just the bags loses the context needed to reconstruct and select inputs precisely.
 
+For a run with a field image swap, open `.rig/field-images.yaml`. Find the instance and
+Compose service under `instances`. Its `requested_ref` is the tag or image ID supplied to
+`rig image swap`, and `image_id` identifies the selected bytes. Each entry under
+`observed` records the actual container ID, image ID and state. A staged swap may still
+show the old image running. The `events` list records changes during the run, including
+restore and rollback. To move a vehicle-local image with the run, save it with
+`docker save` and check its image ID after loading it on the other host.
+
 **Full transfer, without recompressing first.** From the bench, a fleet roster with the
 vehicle's SSH `host`, deployment `path` and `data_dir` lets rig harvest sealed runs:
 
